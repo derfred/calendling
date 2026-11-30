@@ -10,7 +10,7 @@ def ids(world):
 
 
 def test_create_update_unchanged(world):
-    assert world.put(world.work, occ("a"))["created"] == 1
+    assert world.put(world.work, occ("a"))["added"] == 1
     assert world.put(world.work, occ("a"))["unchanged"] == 1
     assert world.put(world.work, occ("a", title="new"))["updated"] == 1
     assert [r["title"] for r in world.store.events(0, 1e11)] == ["new"]

@@ -37,3 +37,5 @@ calendling = ["ui.html"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# Every log call runs: logging refuses some `extra` names, but only once the record is made.
+log_level = "DEBUG"

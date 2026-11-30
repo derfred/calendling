@@ -116,7 +116,7 @@ class Store(ABC):
         wanted: dict[str, Occurrence] = {o.key: o for o in fetched.occurrences}
 
         def op(execute: Execute) -> dict[str, int]:
-            stats = {"created": 0, "updated": 0, "unchanged": 0, "deleted": 0, "held": 0}
+            stats = {"added": 0, "updated": 0, "unchanged": 0, "deleted": 0, "held": 0}
             have = {r["key"]: r for r in execute(
                 "SELECT id, key, digest, start_at, end_at, min_start, max_end, deleted_at FROM occurrences "
                 "WHERE calendar_id = ?", (cid,))}
@@ -126,7 +126,7 @@ class Store(ABC):
                 if row and row["digest"] == digest and row["start_at"] == start and row["deleted_at"] is None:
                     stats["unchanged"] += 1
                     continue
-                stats["updated" if row else "created"] += 1
+                stats["updated" if row else "added"] += 1
                 # How far the occurrence has ever reached: a client that saw it somewhere in
                 # that range still has to hear about it (caldav.py).
                 low = min(start, row["min_start"]) if row else start
