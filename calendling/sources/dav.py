@@ -2,6 +2,7 @@
 
 A small client on httpx (HTTP/1.1): the caldav package negotiates HTTP/3 with iCloud, and those
 connections drop often.
+"""
 
 from __future__ import annotations
 
