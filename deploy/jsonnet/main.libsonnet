@@ -18,6 +18,9 @@
     local env =
       (if std.objectHas(cfg.env, 'MCP_ALLOWED_HOSTS') then []
        else [{ name: 'MCP_ALLOWED_HOSTS', value: std.join(',', allowedHosts) }])
+      // The web login redirects here; config.py falls back to the first allowed host.
+      + (if cfg.host == null || std.objectHas(cfg.env, 'PUBLIC_URL') then []
+         else [{ name: 'PUBLIC_URL', value: 'https://' + cfg.host }])
       + (if std.objectHas(cfg.env, 'DATABASE_URL') then []
          else [{
            name: 'DATABASE_URL',

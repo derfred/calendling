@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import time
 from datetime import datetime
 
 import httpx
 
-from .config import Account, ConfigError, Settings
+from .config import Account, ConfigError, Settings, seed as account_seed
 from .model import Window, calendar_id
 from .sources import ProviderError, open_source
 from .store import Store
@@ -128,18 +127,14 @@ class Syncer:
         return failed
 
     # --- rotated refresh tokens -------------------------------------------------------------
-    # The configured token is the seed. The newest rotated one is stored with it, and used until
-    # the seed changes, i.e. until someone logs in again.
+    # The configured token is the seed. The newest rotated one (or the one from a web login) is
+    # stored with it, and used until the seed changes, i.e. until the configured token changes.
 
     def _load(self, account: Account) -> str | None:
         row = self.store.token(account.id)
-        if not row or row["seed"] != _seed(account):
+        if not row or row["seed"] != account_seed(account):
             return None
         return TokenBox(self.settings.token_key).open(row["token"])
 
     def _save(self, account: Account, token: str) -> None:
-        self.store.save_token(account.id, _seed(account), TokenBox(self.settings.token_key).seal(token))
-
-
-def _seed(account: Account) -> str:
-    return hashlib.sha256(account.secrets["refresh_token"].encode()).hexdigest()
+        self.store.save_token(account.id, account_seed(account), TokenBox(self.settings.token_key).seal(token))

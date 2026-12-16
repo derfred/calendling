@@ -9,7 +9,7 @@ import httpx
 
 from ..config import Account
 from ..model import Fetched, Occurrence, SourceCalendar, Window, find_meeting_url, normalize_uid
-from .base import LoginError, ProviderError, Source, get_json, parse_time, pick, plain, refresh
+from .base import ProviderError, Source, get_json, oauth_access_token, parse_time, pick, plain
 
 API = "https://graph.microsoft.com/v1.0/me"
 LOGIN = "https://login.microsoftonline.com"
@@ -30,32 +30,22 @@ class OutlookSource(Source):
 
     async def _auth(self) -> dict[str, str]:
         if self._headers is None:
-            stored, configured = self._load_token(), self.account.secrets["refresh_token"]
-            try:
-                access = await self._login(stored or configured)
-            except LoginError:
-                # The stored one went stale, e.g. the database was restored from a backup.
-                if not stored or stored == configured:
-                    raise
-                access = await self._login(configured)
+            s = self.account.secrets
+            form = {"grant_type": "refresh_token", "client_id": s["client_id"],
+                    "scope": "offline_access Calendars.Read"}
+            if s.get("client_secret"):
+                form["client_secret"] = s["client_secret"]
+            # Microsoft sends a new refresh token each time, and an old one stops working
+            # after 90 days; oauth_access_token saves the newest, encrypted, in the database.
+            access = await oauth_access_token(
+                self.client, self.account, f"{LOGIN}/{s.get('tenant') or 'consumers'}/oauth2/v2.0/token",
+                form, self._load_token, self._save_token)
             self._headers = {
                 "Authorization": f"Bearer {access}",
                 # UTC: otherwise Graph names zones the Windows way.
                 "Prefer": 'outlook.timezone="UTC", outlook.body-content-type="text", IdType="ImmutableId"',
             }
         return self._headers
-
-    async def _login(self, refresh_token: str) -> str:
-        s = self.account.secrets
-        form = {"grant_type": "refresh_token", "client_id": s["client_id"], "refresh_token": refresh_token,
-                "scope": "offline_access Calendars.Read"}
-        if s.get("client_secret"):
-            form["client_secret"] = s["client_secret"]
-        body = await refresh(self.client, f"{LOGIN}/{s.get('tenant') or 'consumers'}/oauth2/v2.0/token", form)
-        # Microsoft sends a new refresh token each time, and an old one stops working after 90 days.
-        if (new := body.get("refresh_token")) and new != refresh_token:
-            self._save_token(new)
-        return body["access_token"]
 
     async def _pages(self, url: str, what: str, params: dict | None):
         headers = await self._auth()

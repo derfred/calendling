@@ -7,12 +7,14 @@ import html
 import logging
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from zoneinfo import ZoneInfo
 
 import httpx
 
+from ..config import Account
 from ..model import Fetched, SourceCalendar, Window
 
 log = logging.getLogger(__name__)
@@ -91,6 +93,23 @@ async def refresh(client: httpx.AsyncClient, url: str, form: dict[str, str]) -> 
     if code in ("invalid_grant", "interaction_required", "invalid_client", "unauthorized_client", "consent_required"):
         raise LoginError(f"the login has expired or was revoked ({code}): log in again", response.status_code)
     raise ProviderError(f"refreshing the login: HTTP {response.status_code} {code}".rstrip(), response.status_code)
+
+
+async def oauth_access_token(client: httpx.AsyncClient, account: Account, token_url: str, form: dict[str, str],
+                             load_token: Callable[[], str | None], save_token: Callable[[str], None]) -> str:
+    """The access token for an OAuth account. The stored refresh token (rotated by the provider,
+    or from a web login) is tried first; the configured one is the seed and the fallback when the
+    stored one fails, e.g. after a database restore. A token the provider rotates is saved back."""
+    stored, configured = load_token(), account.secrets.get("refresh_token")
+    try:
+        body = await refresh(client, token_url, {**form, "refresh_token": stored or configured or ""})
+    except LoginError:
+        if not configured or not stored or stored == configured:
+            raise
+        body = await refresh(client, token_url, {**form, "refresh_token": configured})
+    if (new := body.get("refresh_token")) and new != (stored or configured):
+        save_token(new)
+    return body["access_token"]
 
 
 def _message(response: httpx.Response) -> str:
