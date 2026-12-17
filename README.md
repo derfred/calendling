@@ -50,11 +50,15 @@ MCP tools, at `/mcp` (Streamable HTTP, stateless): `list_calendars`, `list_event
 
 The app does no authentication: whoever can reach a path can read what is there. Access control
 belongs to the infrastructure in front of it, by path: `/` and `/api/` for people and scripts, `/mcp`
-for agents, `/dav/` and `/.well-known/caldav` for AFFiNE. `/healthz` and `/readyz` hold no data.
+for agents, `/dav/` and `/.well-known/caldav` for AFFiNE, `/login/start` and `/login/callback` for the
+web login (people, through the same auth proxy as the page). `/healthz` and `/readyz` hold no data.
 
 ## Accounts
 
-`ACCOUNTS` is a JSON array. It holds the credentials, so it comes from a Secret.
+`ACCOUNTS` is a JSON array. It holds the credentials, so it comes from a Secret. An account can also
+sit in its own variable, `ACCOUNTS1`, `ACCOUNTS2`, …, each holding one JSON object instead of an array
+element — handy when each account is managed as its own secret field. A single-object variable
+overrides an `ACCOUNTS` entry with the same `id`; among themselves, the higher number wins.
 
 ```json
 [
@@ -72,21 +76,37 @@ for agents, `/dav/` and `/.well-known/caldav` for AFFiNE. `/healthz` and `/ready
 - `calendars` (names or provider IDs) narrows what is read. Without it: for Google the calendars ticked in
   Google Calendar, for the others all of them. A name that doesn't exist fails the account.
 - `emails` are more of the user's own addresses, to find their answer to an invitation (CalDAV only).
+- `refresh_token` (Google and Outlook only) is optional. With it, the entry is the seed: it is used until
+  it changes, and as the fallback when the stored one fails. Without it, the login is managed through
+  the web page (below) and the token lives only in the database.
 
 Each provider, once:
 
 - **Google.** In a Google Cloud project, enable the Calendar API, publish the OAuth app ("In
-  production": in "Testing", refresh tokens die after 7 days), and create a *Desktop app* client. Then
+  production": in "Testing", refresh tokens die after 7 days), and create a *Desktop app* client with
+  redirect URIs `http://localhost` and `https://<host>/login/callback`. Then
   `uv run calendling login google --id home --client-id … --client-secret …`.
-- **Outlook.** Register an Entra app with redirect URI `http://localhost` (public client), the delegated
-  permission `Calendars.Read`, and public client flows allowed. Then
+- **Outlook.** Register an Entra app with redirect URIs `http://localhost` and
+  `https://<host>/login/callback` (public client), the delegated permission `Calendars.Read`, and
+  public client flows allowed. Then
   `uv run calendling login outlook --id work --client-id … --tenant organizations` (`consumers` for
   outlook.com).
 - **iCloud.** Make an app-specific password at account.apple.com. Changing the Apple password revokes it.
 
-`login` runs on a workstation, opens the consent page and prints the account's entry. Microsoft
-rotates refresh tokens: the newest is kept in the database, encrypted with `TOKEN_KEY`, until the
-configured one changes. Give calendling its own login rather than another program's token.
+`login` runs on a workstation, opens the consent page and prints the account's entry. Give calendling
+its own login rather than another program's token.
+
+### Web login
+
+When a login goes stale (a provider answers `invalid_grant`, e.g. after 90 days without a refresh),
+the page's Sources section shows **Re-login** next to the account. `POST /login/start` answers with the
+provider's consent page for `https://<host>/login/callback`; the `state` is a `TOKEN_KEY`-encrypted blob
+holding the account id, the PKCE verifier and an expiry. The callback exchanges the code once and stores
+the new refresh token in the database, encrypted with `TOKEN_KEY` — the same place Microsoft's rotated
+tokens go, so the next sync (within `SYNC_INTERVAL_S`) uses it, with no restart and no change to the
+configured secret. Only accounts already in the config can be logged in here; adding one is still a
+config change. `PUBLIC_URL` sets the page's public address (default: `https://` + the first
+`MCP_ALLOWED_HOSTS` entry).
 
 ## AFFiNE
 
@@ -112,7 +132,7 @@ still sent, as cancelled.
 
 ## Settings
 
-See `calendling/config.py` and `.env.example`: `ACCOUNTS`, `TOKEN_KEY`, `DATABASE_URL`, `TIMEZONE`,
+See `calendling/config.py` and `.env.example`: `ACCOUNTS` (and `ACCOUNTS1`, …), `PUBLIC_URL`, `TOKEN_KEY`, `DATABASE_URL`, `TIMEZONE`,
 `SYNC_INTERVAL_S`, `PAST_DAYS`, `FUTURE_DAYS`, `STALE_AFTER_S`, `HTTP_TIMEOUT_S`, `MCP_ALLOWED_HOSTS`,
 `LOG_FORMAT` (`text` for a terminal), `LOG_LEVEL`. With `ACCOUNTS` missing or wrong the server still starts,
 serves what it has, and `/api/status` says what is wrong.
@@ -155,8 +175,10 @@ tag deploys exactly that image. To cut one, run the **Release** workflow with a 
 on port 80. Namespace, Secrets, Postgres, ingress and network policy belong to the deployment. The settings
 are in `deploy/jsonnet/config.libsonnet`:
 
-- `secretName`: its keys become env vars, here `ACCOUNTS` and `TOKEN_KEY`. Optional.
+- `secretName`: its keys become env vars, here `ACCOUNTS` (and `ACCOUNTS1`, …, one account each) and
+  `TOKEN_KEY`. Optional.
 - `database`: the Secret and key with the Postgres URL.
 - `env`: plain settings.
-- `host`: added to `MCP_ALLOWED_HOSTS` next to the Service's in-cluster names.
+- `host`: added to `MCP_ALLOWED_HOSTS` next to the Service's in-cluster names, and rendered as
+  `PUBLIC_URL` (`https://<host>`) for the web login's redirect, unless `env` sets `PUBLIC_URL`.
 - `resources`.

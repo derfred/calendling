@@ -41,9 +41,10 @@
   .body { padding: 0 12px 12px 26px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
   a { color: var(--accent); margin-right: 12px; }
   .empty { color: var(--muted); padding: 20px 0; }
-  .source { display: flex; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--line); }
+  .source { display: flex; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--line); align-items: center; }
   .source:first-child { border-top: 0; }
   .source > span:first-child { flex: 1; overflow-wrap: anywhere; }
+  .source button { min-height: 28px; padding: 2px 10px; font-size: 13px; }
   .ok { color: var(--ok); } .bad { color: var(--danger); }
 </style>
 <main>
@@ -162,15 +163,36 @@ function sources(status) {
   const out = [];
   for (const a of status.accounts) {
     const lines = a.calendars.length ? a.calendars.map(c => [`${c.name} (${a.name})`, c.error || c.warning || (c.stale && a.error), c.last_success, c.stale]) : [[a.name, a.error, a.last_success, true]];
+    let first = true;
     for (const [name, problem, at, stale] of lines) {
       const line = el("div", "source"), what = el("span", "", name);
       if (problem) what.append(el("div", "where", problem));
       line.append(what, el("span", stale ? "bad" : "ok", ago(at)));
+      // A failed OAuth login is fixed from here: the provider's consent page, redirected
+      // back to /login/callback, stores the new token in the database.
+      if (first && a.error && (a.provider === "google" || a.provider === "outlook")) {
+        const b = el("button", "", "Re-login");
+        b.onclick = () => relogin(a.id);
+        line.append(b);
+      }
+      first = false;
       out.push(line);
     }
   }
   if (!out.length) out.push(el("div", "source", status.error || "No accounts"));
   $("sources").replaceChildren(...out);
+}
+
+async function relogin(accountId) {
+  try {
+    const r = await fetch("login/start", { method: "POST", headers: { "Content-Type": "application/json" },
+                                         body: JSON.stringify({ account_id: accountId }) });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.detail || `HTTP ${r.status}`);
+    location.href = body.url;
+  } catch (e) {
+    $("banner").textContent = `Could not start the login: ${e.message}`; $("banner").hidden = false;
+  }
 }
 
 $("prev").onclick = () => { if (start) { start = addDays(start, -DAYS); $("q").value = ""; load(); } };

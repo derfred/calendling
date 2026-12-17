@@ -13,17 +13,25 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html
+import json
 import logging
+import secrets
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Query, Request
 from mcp.server.transport_security import TransportSecuritySettings
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 
+from . import login as login_flow
+from .config import seed as account_seed
 from .mcp_server import mcp
 from .query import BadRequest, NotFound
 from .service import get_service
+from .sources import LoginError, ProviderError
+from .tokens import TokenBox
 
 log = logging.getLogger(__name__)
 
@@ -117,6 +125,84 @@ def create_app() -> FastAPI:
     @app.post("/api/sync", status_code=202)
     async def sync():
         return {"requested": service.syncer.request()}
+
+    # --- web login --------------------------------------------------------------------------
+    # /login/ is not under /api/: internally only the page's external route reaches it, behind
+    # the same auth proxy as /. The state is a TOKEN_KEY-encrypted blob holding the account,
+    # the PKCE verifier and an expiry, so no pending-login row is needed; the provider's code
+    # is single-use. Only accounts already in the config can be logged in here.
+    LOGIN_TTL_S = 300
+
+    def _login_account(account_id: object):
+        if service.syncer.config_error:
+            raise BadRequest(service.syncer.config_error)
+        account = next((a for a in service.syncer.accounts if a.id == account_id), None)
+        if account is None:
+            raise NotFound(f"no account {account_id!r}")
+        if account.provider not in login_flow.PROVIDERS:
+            raise BadRequest(f"a {account.provider} account has no web login")
+        return account
+
+    @app.post("/login/start")
+    async def login_start(request: Request):
+        try:
+            body = await request.json()
+        except ValueError:
+            raise BadRequest('expected JSON like {"account_id": "work"}') from None
+        account = _login_account(body.get("account_id") if isinstance(body, dict) else None)
+        if not service.settings.public_url:
+            raise BadRequest("PUBLIC_URL is not set: the web login needs the page's public address")
+        # The verifier travels inside the sealed state, never in the URL.
+        verifier = secrets.token_urlsafe(64)
+        state = TokenBox(service.settings.token_key).seal(json.dumps({
+            "account_id": account.id, "nonce": secrets.token_urlsafe(16),
+            "verifier": verifier, "exp": time.time() + LOGIN_TTL_S,
+        }))
+        url, _, _ = login_flow.authorize_url(
+            account.provider, account.secrets["client_id"],
+            f"{service.settings.public_url}/login/callback",
+            tenant=account.secrets.get("tenant") or "consumers", state=state, verifier=verifier)
+        return {"url": url}
+
+    @app.get("/login/callback")
+    async def login_callback(code: str | None = None, state: str | None = None, error: str | None = None,
+                             error_description: str | None = None):
+        def page(text: str, status: int = 200) -> HTMLResponse:
+            return HTMLResponse(f"<p>{text}</p>", status_code=status)
+
+        if error:
+            return page(f"Login failed: {html.escape(error_description or error)}", 400)
+        blob = TokenBox(service.settings.token_key).open(state or "")
+        try:
+            data = json.loads(blob or "")
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        if not data:
+            return page("Unknown login. Start again from the calendar page.", 400)
+        if data.get("exp", 0) < time.time():
+            return page("This login request expired. Start again from the calendar page.", 400)
+        try:
+            account = _login_account(data.get("account_id"))
+        except (BadRequest, NotFound) as e:
+            return page(html.escape(str(e)), 400)
+        try:
+            body = await login_flow.exchange_code(
+                account.provider, code or "", f"{service.settings.public_url}/login/callback",
+                account.secrets["client_id"], data.get("verifier") or "",
+                tenant=account.secrets.get("tenant") or "consumers",
+                client_secret=account.secrets.get("client_secret", ""))
+        except (LoginError, ProviderError) as e:
+            return page(f"Login failed: {html.escape(str(e))}", 400)
+        token = body.get("refresh_token")
+        if not token:
+            return page("The provider sent no refresh token.", 400)
+        box = TokenBox(service.settings.token_key)
+        await asyncio.to_thread(service.store.save_token, account.id, account_seed(account), box.seal(token))
+        service.syncer.request()  # read the sources with the new login now
+        log.info("web login stored", extra={"account": account.id})
+        return page("Done. You can close this tab and return to the calendar page.")
 
     service.caldav.install(app)
     app.mount("/", mcp_app)

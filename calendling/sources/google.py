@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, timedelta
 from urllib.parse import quote
 
@@ -9,25 +10,28 @@ import httpx
 
 from ..config import Account
 from ..model import Fetched, Occurrence, SourceCalendar, Window, find_meeting_url, normalize_uid
-from .base import Source, get_json, parse_time, pick, plain, refresh
+from .base import Source, get_json, oauth_access_token, parse_time, pick, plain
 
 API = "https://www.googleapis.com/calendar/v3"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 
 
 class GoogleSource(Source):
-    def __init__(self, account: Account, client: httpx.AsyncClient):
+    def __init__(self, account: Account, client: httpx.AsyncClient,
+                 load_token: Callable[[], str | None] = lambda: None,
+                 save_token: Callable[[str], None] = lambda token: None):
         self.account = account
         self.client = client
+        self._load_token, self._save_token = load_token, save_token
         self._headers: dict[str, str] | None = None
 
     async def _auth(self) -> dict[str, str]:
         if self._headers is None:
             s = self.account.secrets
-            token = await refresh(self.client, TOKEN_URL, {
-                "grant_type": "refresh_token", "client_id": s["client_id"], "client_secret": s["client_secret"],
-                "refresh_token": s["refresh_token"]})
-            self._headers = {"Authorization": f"Bearer {token['access_token']}"}
+            access = await oauth_access_token(self.client, self.account, TOKEN_URL, {
+                "grant_type": "refresh_token", "client_id": s["client_id"], "client_secret": s["client_secret"]},
+                self._load_token, self._save_token)
+            self._headers = {"Authorization": f"Bearer {access}"}
         return self._headers
 
     async def _pages(self, path: str, what: str, params: dict):

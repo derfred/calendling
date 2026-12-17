@@ -21,8 +21,9 @@
   host: null,
 
   // Every key of this Secret becomes an env var (see calendling/config.py):
-  // ACCOUNTS, TOKEN_KEY. Created by the platform. Optional in the pod: the
-  // server starts without it, and /api/status says what is missing.
+  // ACCOUNTS (and ACCOUNTS1, ..., one account object each), TOKEN_KEY. Created
+  // by the platform. Optional in the pod: the server starts without it, and
+  // /api/status says what is missing.
   secretName: 'calendling-secrets',
 
   // Postgres: DATABASE_URL from this Secret and key (the CloudNativePG
